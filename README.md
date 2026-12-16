@@ -25,7 +25,7 @@
 В директории `/src` размещён базовый программный симулятор вычислительного узла КСМ, демонстрирующий фильтрацию невязок, работу сатуратора порогов Слоя I (`|Δθ| ≤ 0.1`) и переключение в режим автоматизма `Zero-Delta`.
 
 ```bash
-git clone https://github.com
+dmitri1973woishew-dotcom/ksm-architecture.git
 cd ksm-architecture
 python src/demo_zero_shot_room.py
 ```
