@@ -21,6 +21,7 @@ class KSMLevelNode:
         self.latch_state = None
         self.mode = "FULL_CASCADE"
         self.watchdog_alert = False
+        self.has_null_params = False
 
     def _cosine_similarity(self, vec_a, vec_b):
         num_a, num_b = [], []
@@ -40,19 +41,20 @@ class KSMLevelNode:
         # .1 Инициация (Слой IV + К-AER)
         index_p = {}
         self.watchdog_alert = False
+        self.has_null_params = False
 
         for i, (e_val, a_val, tol) in enumerate(zip(self.etalon, input_a, self.current_tol)):
             if a_val is None:
-                continue  # Маркер null исключается из расчёта первичной невязки
+                self.has_null_params = True  # Маркер null исключается из расчёта первичной невязки
+                continue
             mismatch = e_val - a_val
             if abs(mismatch) > tol:
                 index_p[i] = round(mismatch, 4)
 
-            # Проверка аварийного порога Watchdog (> 50% от базового масштаба)
+            # Проверка аварийного порога Watchdog (> 50% от базового масштаба на любом уровне N1-N7)
             scale = max(abs(e_val), 1.0)
-            if abs(mismatch) / scale > 0.50 and self.code == "N2":
-                if abs(mismatch) > 50.0:
-                    self.watchdog_alert = True
+            if abs(mismatch) / scale > 0.50 and abs(mismatch) > tol * 3.0:
+                self.watchdog_alert = True
 
         # .2 Детекция новизны (SRAM(8) + АМК)
         self.sram_history.append(len(index_p))
@@ -73,7 +75,7 @@ class KSMLevelNode:
         else:
             active_layers = "SURVIVAL (.1->.5)"
 
-        # .5 и .6 Действие и интеграция в Matrix
+        # .5 и .6 Действие и интеграция в Matrix (опорный рабочий паттерн сверки B(t))
         clean_a = [0.0 if v is None else v for v in input_a]
         if self.matrix_b is None:
             self.matrix_b = list(clean_a)
@@ -97,6 +99,7 @@ class KSMLevelNode:
             "K": round(k_coh, 4),
             "dTheta": round(delta_theta, 4),
             "index_p": index_p,
+            "has_null": self.has_null_params,
         }
 
 
@@ -118,6 +121,7 @@ class KSMMatrix7x7:
     def run_tick(self, tick_label, sensor_packet, hints):
         results = {}
         zero_delta_count = 0
+        probe_active = False
 
         for code, node in self.levels.items():
             shunt = 0.0 if tick_label == "t0" else 1.0
@@ -125,6 +129,8 @@ class KSMMatrix7x7:
             results[code] = res
             if res["mode"] == "ZERO_DELTA":
                 zero_delta_count += 1
+            if res["has_null"]:
+                probe_active = True
 
         # Адаптивный тактовый генератор узла 7.7
         if zero_delta_count == 0:
@@ -135,7 +141,7 @@ class KSMMatrix7x7:
             self.delta_t_ms = 280  # Экономичный ритм сопровождения (5 из 7 в автоматизме)
 
         saved_compute = round((zero_delta_count / 7.0) * 70.0, 1)
-        return results, zero_delta_count, saved_compute, self.delta_t_ms
+        return results, zero_delta_count, saved_compute, self.delta_t_ms, probe_active
 
 
 if __name__ == "__main__":
@@ -213,9 +219,11 @@ if __name__ == "__main__":
 
     print("=== СИМУЛЯЦИЯ МАТРИЦЫ КСМ 7x7 (49 ФУНКЦИЙ) ===")
     for t_id, desc, packet, hints in mission_ticks:
-        res_map, zd_cnt, saved_pct, next_dt = ksm.run_tick(t_id, packet, hints)
+        res_map, zd_cnt, saved_pct, next_dt, probe_active = ksm.run_tick(t_id, packet, hints)
+        probe_status = "АКТИВЕН (обнаружен маркер None)" if probe_active else "ЗАВЕРШЁН (параметры определены)"
         print(f"\n[{t_id}] {desc}")
+        print(f"Контур эмпирической пробы (N7 -> N6 -> N5): {probe_status}")
         print(f"В автоматизме Zero-Delta: {zd_cnt}/7 уровней | Экономия вычислений: ~{saved_pct}% | След. такт Δt: {next_dt} мс")
         print("-" * 92)
         for code, r in res_map.items():
-            print(f"{code} {r['name']:10} | {r['mode']:12} | {r['layers']:20} | АМК:{r['amk']:3}% | K={r['K']:<6} | Δθ={r['dTheta']:<7}")
+            print(f"{code} {r['name']:10} | {r['mode']:18} | {r['layers']:20} | АМК:{r['amk']:3}% | K={r['K']:<6} | Δθ={r['dTheta']:<7}")
